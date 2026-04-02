@@ -3,18 +3,17 @@ use clap::Parser;
 use common::query::Query;
 use db_config::DbContext;
 use std::io::{BufRead, BufReader, Read, Write};
-
+mod operations;
+mod cli;
+mod io_setup;
+use crate::storage::DiskChannel;
 use crate::{
     cli::CliOptions,
     io_setup::{setup_disk_io, setup_monitor_io},
 };
 
-mod cli;
-mod io_setup;
-
 fn db_main() -> Result<()> {
     let cli_options = CliOptions::parse();
-
     // Use the ctx to the tables and stats
     let ctx = DbContext::load_from_file(cli_options.get_config_path())?;
     for table_spec in ctx.get_table_specs() {
@@ -28,18 +27,17 @@ fn db_main() -> Result<()> {
         }
         println!();
     }
-
     // Setups and provides handler to talk with disk and monitor
     let (disk_in, mut disk_out) = setup_disk_io();
     let (monitor_in, mut monitor_out) = setup_monitor_io();
 
     // Use buffered reader to read lines easier
-    let mut disk_buf_reader = BufReader::new(disk_in);
     let mut monitor_buf_reader = BufReader::new(monitor_in);
-
+    let boxed_in: Box<dyn Read> = Box::new(disk_in);
+    let boxed_out: Box<dyn Write> = Box::new(disk_out);
     // Temporary variable to read a line of input
     let mut input_line = String::new();
-
+    let mut disk_channel = DiskChannel::from_handles(boxed_in, boxed_out);
     // Read query form monitor
     monitor_buf_reader.read_line(&mut input_line)?;
     let query: Query = serde_json::from_str(&input_line).unwrap();
@@ -48,21 +46,23 @@ fn db_main() -> Result<()> {
     // Interacting with with Disk
 
     // Get block size
-    disk_out.write_all("get block-size\n".as_bytes())?;
-    disk_out.flush()?;
+    // disk_out.write_all("get block-size\n".as_bytes())?;
+    // disk_out.flush()?;
 
-    input_line.clear();
-    disk_buf_reader.read_line(&mut input_line)?;
-    let block_size: u64 = input_line.trim().parse()?;
-
+    // input_line.clear();
+    // disk_buf_reader.read_line(&mut input_line)?;
+    // let block_size: u64 = input_line.trim().parse()?;
+    disk_channel.send_command("get block-size")?;
+    let block_size: usize = disk_channel.read_line_response()?.parse()?;
     println!("block size is {}", block_size);
 
-    disk_out.write_all("get block 0 1\n".as_bytes())?;
-    disk_out.flush()?;
+    // disk_out.write_all("get block 0 1\n".as_bytes())?;
+    // disk_out.flush()?;
 
-    let mut buf = vec![0u8; block_size as usize];
-    disk_buf_reader.read_exact(&mut buf)?;
-
+    // let mut buf = vec![0u8; block_size as usize];
+    // disk_buf_reader.read_exact(&mut buf)?;
+    disk_channel.send_command("get block 0 1")?;
+    let buf = disk_channel.read_raw_bytes(block_size)?;
     println!(
         "First few bytes of block 0 contains {:?}",
         String::from_utf8_lossy(&buf[..50])
